@@ -1,6 +1,6 @@
 {
   "name": "infobar",
-  "version": "0.5.1",
-  "description": "Infobar: one line under the prompt with your model, effort, git branch, how full the chat is, usage limits and running agents.",
+  "version": "0.6.0",
+  "description": "Infobar: one line under the prompt with your model, effort, git branch, how full the chat is, usage limits, running agents and how long the prompt cache stays warm.",
   "types": "./types/index.d.ts"
 }

@@ -57,6 +57,9 @@ claude plugin update <mod>@leonybom-mods
 
 ## infobar
 
+### 0.6.0
+- The cache part: a countdown until the prompt cache goes cold, counted from the last reply that read or wrote it. Green while warm, yellow the last minute, grey `cache cold` after. Agents and `/model` are handled. The cache time is 1 h by default; `/infobar cache 5m` or `/infobar cache 1h` changes it.
+
 ### 0.5.1
 - Desktop app: the ∨ of ∨ Tools is centered on the M of the Tools box's MODS, and on Thinkbar's dot.
 

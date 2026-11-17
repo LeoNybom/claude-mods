@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { fitParts, levelColor, limitsFrom, meter, meterSvg, modelLabel, parseGitStatus } from '../hooks/infobar'
+import { cacheLeft, cacheLevel, cacheText, fitParts, levelColor, limitsFrom, meter, meterSvg, modelLabel, parseCacheTtl, parseGitStatus } from '../hooks/infobar'
 
 const HINT = {
   plugin: 'infobar',
@@ -34,7 +34,7 @@ type Setup = { commands?: string[]; usage?: unknown; stored?: Record<string, unk
 
 function engine(on: On, { commands = ['toolbox'], usage = USAGE, stored = {}, git = null, beneath = 'text' }: Setup = {}) {
   mock.store(on, stored)
-  mock.clock(on)
+  const clock = mock.clock(on)
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('command.list', () => ({ value: commands.map(name => ({ name, description: '', source: 'plugin' })) }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -54,6 +54,7 @@ function engine(on: On, { commands = ['toolbox'], usage = USAGE, stored = {}, gi
     const { Text } = $.ui.resolve(e)
     return <Text>{e.component === 'PromptHint' && beneath === 'row' ? 'progress row' : 'engine hint'}</Text>
   })
+  return clock
 }
 
 const TERMINAL = { ...HINT, surface: 'terminal' as const, viewport: { columns: 160, rows: 40 } }
@@ -295,4 +296,137 @@ test("terminal: Claude Code's own hint is replaced, never drawn above the bar", 
   expect(await ui.find({ type: 'Text', text: /Opus 5\.5/ })).toBeDefined()
   expect(await ui.find({ type: 'engine' } as never)).toBeUndefined()
   await ui.unmount()
+})
+
+// --- The prompt cache countdown ---
+
+const CACHED = { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 5000, cache_creation_input_tokens: 0, model: 'claude-opus-5-5' }
+const UNCACHED = { ...CACHED, cache_read_input_tokens: 0 }
+
+/** Runs one model step to its end; the test's own hook answers with its usage. */
+async function step($: { turn: { step: (input: never) => AsyncGenerator<unknown, unknown> & { result: Promise<unknown> } } }, agentId?: string) {
+  const s = $.turn.step({ turnId: 't1', index: 0, model: 'claude-opus-5-5', messageCount: 1, ...(agentId ? { agentId } : {}) } as never)
+  for await (const _ of s) void _
+  return s.result
+}
+
+function answerSteps(on: On, usage: () => typeof CACHED) {
+  on('turn.step', async function* () {
+    return { turnId: 't1', index: 0, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage: usage() } as never
+  })
+}
+
+/** The Text whose own text is exactly this (find also matches the Text around it). */
+async function exact(ui: { findAll: (q: { type: 'Text' }) => Promise<{ text: string; props: Record<string, unknown> }[]> }, text: string) {
+  return (await ui.findAll({ type: 'Text' })).find(t => t.text === text)
+}
+
+const run = (args: string, command = 'infobar') => ({ command, args, origin: { kind: 'composer' as const }, presentation: { isFullscreen: false, columns: 140 } })
+
+test('cache helpers: countdown, colors and the setting', () => {
+  expect(cacheLeft(null, 3_600_000, 5)).toBe(0)
+  expect(cacheLeft(1000, 60_000, 31_000)).toBe(30_000)
+  expect(cacheLeft(0, 60_000, 90_000)).toBe(0)
+  expect(cacheText(3_599_000)).toBe('cache 59:59')
+  expect(cacheText(42_000)).toBe('cache 0:42')
+  expect(cacheText(0)).toBe('cache cold')
+  expect(cacheLevel(120_000)).toBe('success')
+  expect(cacheLevel(60_000)).toBe('warning')
+  expect(cacheLevel(0)).toBe('subtle')
+  expect(parseCacheTtl(' 5m')).toBe(300_000)
+  expect(parseCacheTtl('1H')).toBe(3_600_000)
+  expect(parseCacheTtl('2h')).toBeNull()
+})
+
+test('the cache is cold until a reply reads or writes it, then counts down to cold', async ($, on) => {
+  const clock = engine(on)
+  let usage = UNCACHED
+  answerSteps(on, () => usage)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  for (const site of [TERMINAL, DESKTOP]) {
+    const ui = await $.ui.mount(site as never)
+    expect(await exact(ui, 'cold')).toBeDefined()
+    await ui.unmount()
+  }
+
+  await step($ as never)
+  let desk = await $.ui.mount(DESKTOP)
+  expect(await exact(desk, 'cold')).toBeDefined()
+  await desk.unmount()
+
+  usage = CACHED
+  await step($ as never)
+  desk = await $.ui.mount(DESKTOP)
+  expect((await exact(desk, '60:00'))?.props.color).toBe('success')
+  await desk.unmount()
+
+  await clock.advance(3_540_000)
+  desk = await $.ui.mount(DESKTOP)
+  expect((await exact(desk, '1:00'))?.props.color).toBe('warning')
+  await desk.unmount()
+  const term = await $.ui.mount(TERMINAL)
+  expect((await exact(term, '1:00'))?.props.color).toBe('yellow')
+  await term.unmount()
+
+  await clock.advance(61_000)
+  desk = await $.ui.mount(DESKTOP)
+  expect((await exact(desk, 'cold'))?.props.color).toBe('subtle')
+  await desk.unmount()
+})
+
+test("an agent's reply does not touch the countdown, and /model makes it cold", async ($, on) => {
+  const clock = engine(on)
+  answerSteps(on, () => CACHED)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  await step($ as never, 'agent-1')
+  let desk = await $.ui.mount(DESKTOP)
+  expect(await exact(desk, 'cold')).toBeDefined()
+  await desk.unmount()
+
+  await step($ as never)
+  await clock.advance(10_000)
+  await step($ as never, 'agent-1')
+  desk = await $.ui.mount(DESKTOP)
+  expect(await exact(desk, '59:50')).toBeDefined()
+  await desk.unmount()
+
+  await $.command.run(run('sonnet', 'model'))
+  desk = await $.ui.mount(DESKTOP)
+  expect(await exact(desk, 'cold')).toBeDefined()
+  await desk.unmount()
+})
+
+test('/infobar cache 5m sets the cache time; an unknown value changes nothing', async ($, on) => {
+  engine(on)
+  answerSteps(on, () => CACHED)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  await $.command.run(run('cache 2h'))
+  await step($ as never)
+  let desk = await $.ui.mount(DESKTOP)
+  expect(await exact(desk, '60:00')).toBeDefined()
+  await desk.unmount()
+
+  await $.command.run(run('cache 5m'))
+  await step($ as never)
+  desk = await $.ui.mount(DESKTOP)
+  expect(await exact(desk, '5:00')).toBeDefined()
+  // The bar is still on: the cache argument is not a toggle.
+  expect(await desk.find({ type: 'Text', text: /agents/ })).toBeDefined()
+  await desk.unmount()
+})
+
+test('the desktop order: git branch, cache, agents, usage', async ($, on) => {
+  engine(on, { git: DIRTY })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const desk = await $.ui.mount(DESKTOP)
+  const all = (await desk.findAll({ type: 'Text' })).map(t => t.text ?? '')
+  await desk.unmount()
+  const git = all.findIndex(t => /feature\/git/.test(t))
+  const cache = all.findIndex(t => t === 'cache ')
+  const agents = all.findIndex(t => /agents/.test(t))
+  expect(git).toBeLessThan(cache)
+  expect(cache).toBeLessThan(agents)
 })

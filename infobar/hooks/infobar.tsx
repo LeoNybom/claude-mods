@@ -7,6 +7,9 @@ type Site = RenderInput<'AbovePrompt' | 'PromptHint'>
 const STORE_KEY = 'enabled'
 const LIMITS_KEY = 'lastLimits'
 const EFFORT_KEY = 'lastEffort'
+const CACHE_TTL_KEY = 'cacheTtl'
+/** Claude Code does not tell mods how long the prompt cache lives; a subscription's is one hour. */
+const DEFAULT_CACHE_TTL = 3_600_000
 const METER = 10
 const TERMINAL_TOOLS = '◆ Tools ▲'
 const DESKTOP_TOOLS = 'Tools'
@@ -52,6 +55,40 @@ const enabledAtom = atom({ plugin: 'infobar', key: 'enabled' } as const, true)
 const modelAtom = atom({ plugin: 'infobar', key: 'liveModel' } as const, null)
 const effortAtom = atom({ plugin: 'infobar', key: 'liveEffort' } as const, null)
 const tickAtom = atom({ plugin: 'infobar', key: 'tick' } as const, 0)
+const cacheAtAtom = atom({ plugin: 'infobar', key: 'cacheAt' } as const, null)
+
+// --- The prompt cache: how long until it goes cold ---
+
+/** Milliseconds until the cache goes cold; 0 when it is cold or was never warmed. */
+export function cacheLeft(lastAt: number | null, ttlMs: number, now: number): number {
+  if (lastAt === null) return 0
+  return Math.max(0, lastAt + ttlMs - now)
+}
+
+/** "cache 52:10", "cache 0:42", or "cache cold". */
+export function cacheText(leftMs: number): string {
+  if (leftMs <= 0) return 'cache cold'
+  const secs = Math.ceil(leftMs / 1000)
+  return `cache ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`
+}
+
+/** Green while warm, yellow the last minute, grey once cold. */
+export function cacheLevel(leftMs: number): 'success' | 'warning' | 'subtle' {
+  if (leftMs <= 0) return 'subtle'
+  return leftMs <= 60_000 ? 'warning' : 'success'
+}
+
+/** "5m" or "1h" as milliseconds; anything else is null. */
+export function parseCacheTtl(arg: string): number | null {
+  const value = arg.trim().toLowerCase()
+  if (value === '5m') return 5 * 60_000
+  if (value === '1h') return 3_600_000
+  return null
+}
+
+function ttlLabel(ms: number): string {
+  return ms === 3_600_000 ? '1 h' : `${Math.round(ms / 60_000)} min`
+}
 
 const MODELS = [
   { alias: 'haiku', label: 'Haiku 5.5' },
@@ -108,6 +145,26 @@ let ticker: { cancel: () => void } | undefined
 let hasToolbox = false
 let savedLimits: SavedLimit[] = []
 let savedEffort: string | null = null
+let cacheTtl = DEFAULT_CACHE_TTL
+let cacheTicker: { cancel: () => void } | undefined
+
+/** Redraws every second while the cache is warm; stops after the redraw that shows it cold. */
+function startCacheTicker($: Engine): void {
+  if (cacheTicker !== undefined) return
+  cacheTicker = $.clock.every(1000, () => {
+    void (async () => {
+      await update($, tickAtom, n => (n ?? 0) + 1)
+      if (cacheLeft(await read($, cacheAtAtom), cacheTtl, await $.clock.now()) === 0) {
+        cacheTicker?.cancel()
+        cacheTicker = undefined
+      }
+    })()
+  })
+}
+
+async function setCacheCold($: Engine): Promise<void> {
+  await update($, cacheAtAtom, () => null)
+}
 
 async function setEnabled($: Engine, value: boolean): Promise<void> {
   await update($, enabledAtom, () => value)
@@ -146,6 +203,8 @@ type Info = {
   agents: number
   showTools: boolean
   git: GitInfo
+  /** Milliseconds until the prompt cache goes cold. */
+  cache: number
 }
 
 /** A usage window as saved between sessions. */
@@ -189,6 +248,8 @@ async function loadSaved($: Engine): Promise<void> {
   savedLimits = isSavedLimits(limits) ? limits : []
   const effort = await $.store.get(EFFORT_KEY)
   savedEffort = typeof effort === 'string' ? effort : null
+  const ttl = await $.store.get(CACHE_TTL_KEY)
+  cacheTtl = typeof ttl === 'number' && ttl > 0 ? ttl : DEFAULT_CACHE_TTL
 }
 
 async function saveLimits($: Engine, limits: SavedLimit[]): Promise<void> {
@@ -218,8 +279,12 @@ async function collect($: Engine): Promise<Info> {
     agents: (await $.agent.list()).filter(a => a.status === 'running' || a.status === 'pending').length,
     showTools: await checkToolbox($),
     git,
+    cache: cacheLeft(await read($, cacheAtAtom), cacheTtl, await $.clock.now()),
   }
 }
+
+/** Ranked between the agents (5) and the git branch (6): it goes before the usage does. */
+const CACHE_PRIORITY = 5.5
 
 function agentWord(n: number): string {
   return `${n} ${n === 1 ? 'agent' : 'agents'}`
@@ -301,6 +366,20 @@ async function drawTerminal($: Engine, e: Site, columns: number, isWorking: bool
 
   const left: Part[] = []
   const right: Part[] = []
+  const cacheLabel = cacheText(info.cache)
+  const cacheAnsi = { success: 'green', warning: 'yellow', subtle: undefined } as const
+  right.push({
+    priority: CACHE_PRIORITY,
+    width: cacheLabel.length,
+    node: (
+      <Text>
+        <Text dimColor>cache </Text>
+        <Text color={cacheAnsi[cacheLevel(info.cache)]} dimColor={info.cache <= 0}>
+          {cacheLabel.slice('cache '.length)}
+        </Text>
+      </Text>
+    ),
+  })
   left.push({
     priority: 1,
     width: 2 + info.model.length,
@@ -445,6 +524,18 @@ async function drawDesktop($: Engine, e: Site, columns: number): Promise<RenderC
       </Text>
     ),
   })
+  // Last in `right`, so it is drawn first: right after the git branch, before the agents.
+  const cacheLabel = cacheText(info.cache)
+  right.push({
+    priority: CACHE_PRIORITY,
+    width: cacheLabel.length,
+    node: (
+      <Text>
+        <Text dimColor>cache </Text>
+        <Text color={cacheLevel(info.cache)}>{cacheLabel.slice('cache '.length)}</Text>
+      </Text>
+    ),
+  })
 
   const gitPart: Part | null =
     info.git === null
@@ -514,19 +605,33 @@ export function registerInfobar(on: On): void {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'infobar',
-      description: 'Turn the Infobar on or off (no argument flips it)',
-      argumentHint: 'on|off',
+      description: 'Turn the Infobar on or off (no argument flips it), or set the cache time: cache 5m|1h',
+      argumentHint: 'on|off|cache 5m|1h',
     })
     // Always written, so the Tools box knows the Infobar is installed.
     const saved = await $.store.get(STORE_KEY)
     await update($, enabledAtom, () => (typeof saved === 'boolean' ? saved : true))
     await loadSaved($)
     startGitWatch($)
+    // After a reload the cache may still be warm: keep counting.
+    if (cacheLeft(await read($, cacheAtAtom), cacheTtl, await $.clock.now()) > 0) startCacheTicker($)
     return next(e)
   })
 
   on('command.run', { command: 'infobar' }, async ($, e) => {
     const arg = e.args.trim().toLowerCase()
+    if (arg === 'cache' || arg.startsWith('cache ')) {
+      const ttl = parseCacheTtl(arg.slice('cache'.length))
+      if (ttl === null) {
+        $.ui.toast('Cache time: use /infobar cache 5m or /infobar cache 1h.')
+        return {}
+      }
+      cacheTtl = ttl
+      await $.store.set(CACHE_TTL_KEY, ttl)
+      await update($, tickAtom, n => (n ?? 0) + 1)
+      $.ui.toast(`Cache time: ${ttlLabel(ttl)}`)
+      return {}
+    }
     const value = arg === 'on' ? true : arg === 'off' ? false : !(await read($, enabledAtom))
     await setEnabled($, value)
     return {}
@@ -549,18 +654,29 @@ export function registerInfobar(on: On): void {
         await saveEffort($, effort)
       }
     }
-    return yield* next(e)
+    const result = yield* next(e)
+    // A main-thread reply that read or wrote the prompt cache starts the countdown again.
+    const used = result?.usage
+    if (e.agentId === undefined && used && (used.cache_read_input_tokens > 0 || used.cache_creation_input_tokens > 0)) {
+      const now = await $.clock.now()
+      await update($, cacheAtAtom, () => now)
+      startCacheTicker($)
+    }
+    return result
   })
 
+  // A new model starts with an empty cache.
   on('config.set', { key: 'model' }, async ($, e, next) => {
     const result = await next(e)
     await update($, modelAtom, () => null)
+    await setCacheCold($)
     return result
   })
 
   on('command.run', { command: 'model' }, async ($, e, next) => {
     const result = await next(e)
     await update($, modelAtom, () => null)
+    await setCacheCold($)
     return result
   })
 
