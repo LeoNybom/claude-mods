@@ -12,8 +12,6 @@ declare module 'claude-code' {
       liveEffort: string | null
       /** Bumped to redraw: every second while Claude works, and after each turn. */
       tick: number
-      /** When the last main-thread reply read or wrote the prompt cache (ms); null while it is cold. */
-      cacheAt: number | null
     }
   }
 }
