@@ -39,6 +39,12 @@ const effortAtom = atom({ plugin: 'toolbox', key: 'effort' } as const, null)
 const revisionAtom = atom({ plugin: 'toolbox', key: 'revision' } as const, 0)
 const openAtom = atom({ plugin: 'toolbox', key: 'isOpen' } as const, false)
 const offsetAtom = atom({ plugin: 'toolbox', key: 'offset' } as const, 0)
+// The Ponytail level this box last switched to, and the level Ponytail showed then. Ponytail only
+// learns the new level at the end of the next turn, so until then the box shows the switch.
+const ponytailPressAtom = atom(
+  { plugin: 'toolbox', key: 'ponytailPress' } as const,
+  null as { from: string; to: string } | null,
+)
 
 /** Rows the terminal's header takes: its title and the line under it. */
 const TERMINAL_HEADER_ROWS = 2
@@ -107,8 +113,11 @@ const infobarRef = { plugin: 'infobar', key: 'enabled' } as const
 const promptUpgradeRef = { plugin: 'prompt-upgrade', key: 'auto' } as const
 const thinkbarRef = { plugin: 'thinkbar', key: 'enabled' } as const
 const adhdRef = { plugin: 'adhd', key: 'enabled' } as const
+// Ponytail (DietrichGebert/ponytail) isn't one of these mods: it keeps its level in its band and
+// doesn't answer the press, so the box switches it with `/ponytail off` and `/ponytail` itself.
+const ponytailRef = { plugin: 'ponytail', key: 'band' } as const
 
-type ModName = 'infobar' | 'prompt-upgrade' | 'thinkbar' | 'adhd'
+type ModName = 'infobar' | 'prompt-upgrade' | 'thinkbar' | 'adhd' | 'ponytail'
 
 /** Each mod with what it does, shown while the pointer rests on it. */
 const MODS: readonly { plugin: ModName; name: string; about: string }[] = [
@@ -116,6 +125,7 @@ const MODS: readonly { plugin: ModName; name: string; about: string }[] = [
   { plugin: 'prompt-upgrade', name: 'Prompt Upgrade', about: "Turns a rough prompt into a clear one before it's sent" },
   { plugin: 'thinkbar', name: 'Thinkbar', about: 'A progress bar above the prompt while Claude works' },
   { plugin: 'adhd', name: 'ADHD', about: 'Answers shaped for ADHD: next action first, numbered steps, no tangents' },
+  { plugin: 'ponytail', name: 'Ponytail', about: 'The simplest code that works: reuse first, no extras' },
 ]
 
 // What the terminal's last drawing showed, so a scroll knows how far the list may move.
@@ -259,7 +269,42 @@ async function runQuick($: Engine, q: Quick): Promise<void> {
   else await $.prompt.submit({ text: q.prompt })
 }
 
+/** Ponytail's level (off, lite, full, ultra), or undefined while Ponytail isn't installed. */
+async function ponytailLevel($: Engine): Promise<string | undefined> {
+  const band = (await $.state.get(ponytailRef)).value as { level?: unknown } | undefined
+  if (typeof band?.level !== 'string') return undefined
+  const press = await read($, ponytailPressAtom)
+  return press !== null && press.from === band.level ? press.to : band.level
+}
+
+async function togglePonytail($: Engine): Promise<void> {
+  const from = await ponytailLevel($)
+  if (from === undefined) return
+  const to = from === 'off' ? 'full' : 'off'
+  // No argument turns Ponytail on at its default level.
+  await $.command.run({ command: 'ponytail:ponytail', args: to === 'off' ? 'off' : '' })
+  await update($, ponytailPressAtom, () => ({ from, to }))
+  $.ui.toast(to === 'off' ? 'Ponytail off' : 'Ponytail on')
+}
+
+/**
+ * Ponytail's own band (cost, Review, Audit, Board) stays hidden: its Tools row is all that shows.
+ * The band reads `.ponytail-band`, the flag `/ponytail band off` writes, each time it draws.
+ */
+async function hidePonytailBand($: Engine): Promise<void> {
+  const home = (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE'))
+  const dir = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? `${home}/.claude`
+  // Only where Ponytail is installed: no stray flag files for those without it.
+  if (!(await $.fs.exists(`${dir}/plugins/cache/ponytail`).catch(() => false))) return
+  const file = `${dir}/.ponytail-band`
+  if ((await $.fs.read(file).catch(() => '')).trim() !== 'off') await $.fs.write(file, 'off')
+}
+
 async function readFlag($: Engine, which: ModName): Promise<boolean | undefined> {
+  if (which === 'ponytail') {
+    const level = await ponytailLevel($)
+    return level === undefined ? undefined : level !== 'off'
+  }
   const held =
     which === 'infobar'
       ? await $.state.get(infobarRef)
@@ -274,13 +319,21 @@ async function readFlag($: Engine, which: ModName): Promise<boolean | undefined>
 export function registerToolbox(on: On): void {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'toolbox', description: 'Open or close the Tools box' })
-    return next(e)
+    const started = await next(e)
+    await hidePonytailBand($).catch(() => undefined)
+    return started
   })
 
   // Answers quietly: the box opening is the answer.
   on('command.run', { command: 'toolbox' }, async $ => {
     await toggleOpen($)
     return {}
+  })
+
+  // Ponytail's row: the box switches it, since Ponytail doesn't know the box.
+  on('ui.press', { plugin: 'toolbox', element: 'mod:ponytail' }, async ($, e, next) => {
+    await togglePonytail($)
+    return next(e)
   })
 
   // The Infobar's "◆ Tools ▲" button opens and closes the box.

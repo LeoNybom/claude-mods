@@ -9,6 +9,9 @@ claude plugin update <mod>@leonybom-mods
 
 ## toolbox
 
+### 0.10.0
+- A Ponytail row under MODS when [Ponytail](https://github.com/DietrichGebert/ponytail) is installed: click it to turn Ponytail off, or back on at its default level. Ponytail's own band (cost, Review, Audit, Board) stays hidden.
+
 ### 0.9.2
 - Shorter quick action names: "Shrink chat", "Clear chat" and "Summarize chat".
 

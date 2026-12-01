@@ -347,3 +347,56 @@ test('a row keyed top: (Thinkbar) stays above the open box, the rest goes under 
   expect(barAt).toBeLessThan(modsAt)
   expect(modsAt).toBeLessThan(infobarAt)
 })
+
+test('the Ponytail row switches Ponytail off and on with its own command', async ($, on) => {
+  const log = { configSets: [] as unknown[], commands: [] as string[] }
+  engine(on, log)
+  // Ponytail is installed and on; its band holds the level.
+  on('state.get', (_$, e, next) =>
+    ((e as { plugin: string }).plugin === 'ponytail'
+      ? { value: { value: { level: 'full' }, version: 1 } }
+      : next(e)) as never,
+  )
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'toolbox', args: '', ...RUN })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Button', key: 'mod:ponytail' })).toMatchObject({ props: { dimColor: false } })
+  await ui.press({ key: 'mod:ponytail' })
+  expect(log.commands).toContain('ponytail:ponytail off')
+  expect(await ui.find({ type: 'Button', key: 'mod:ponytail' })).toMatchObject({ props: { dimColor: true } })
+  await ui.press({ key: 'mod:ponytail' })
+  expect(log.commands[log.commands.length - 1]).toBe('ponytail:ponytail')
+  expect(await ui.find({ type: 'Button', key: 'mod:ponytail' })).toMatchObject({ props: { dimColor: false } })
+  await ui.unmount()
+})
+
+test('Ponytail’s own band stays hidden, also when Ponytail is turned on', async ($, on) => {
+  const log = { configSets: [] as unknown[], commands: [] as string[] }
+  engine(on, log)
+  // Ponytail's band was shown before.
+  const files: Record<string, string> = { '/home/u/.claude/.ponytail-band': 'on' }
+  on('env.get', (_$, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
+  // The engine hands over paths in this OS's form (C:\home\u\... on Windows).
+  const norm = (path: string) => path.replace(/^[A-Za-z]:/, '').split('\\').join('/')
+  on('fs.exists', (_$, e) => ({ value: norm(e.path) === '/home/u/.claude/plugins/cache/ponytail' || norm(e.path) in files }))
+  on('fs.read', (_$, e) => (norm(e.path) in files ? { value: files[norm(e.path)] } : ({ deny: 'missing' } as never)))
+  on('fs.write', (_$, e) => {
+    files[norm(e.path)] = e.text
+    return { value: undefined }
+  })
+  on('state.get', (_$, e, next) =>
+    ((e as { plugin: string }).plugin === 'ponytail'
+      ? { value: { value: { level: 'off' }, version: 1 } }
+      : next(e)) as never,
+  )
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  expect(files['/home/u/.claude/.ponytail-band']).toBe('off')
+
+  await $.command.run({ command: 'toolbox', args: '', ...RUN })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await ui.press({ key: 'mod:ponytail' })
+  expect(log.commands).toContain('ponytail:ponytail')
+  expect(files['/home/u/.claude/.ponytail-band']).toBe('off')
+  await ui.unmount()
+})
