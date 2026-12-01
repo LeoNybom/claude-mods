@@ -154,11 +154,6 @@ const H = 22
 const BAR_H = 16
 /** The room between the label and the bar, and between the bar and the percent. */
 const BAR_GAP = 18
-/** The thin line under the row: wider than any band, cut to its width, in the dividers' color. */
-const UNDERLINE_PX = 4000
-const UNDERLINE_SVG =
-  `<svg xmlns="http://www.w3.org/2000/svg" width="${UNDERLINE_PX}" height="1" viewBox="0 0 ${UNDERLINE_PX} 1" preserveAspectRatio="none">` +
-  `<rect width="${UNDERLINE_PX}" height="1" fill="rgba(128,128,128,0.45)"/></svg>`
 const CELL = 3
 const FONT = "-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',sans-serif"
 
@@ -276,16 +271,12 @@ async function drawRow($: EngineInterface, e: RenderInput<'AbovePrompt'>, r: Run
     // 33 px, about 16 on each side, ends the row where the Tools box's lines do.
     const width = Math.max(200, Math.min(1600, Math.round(cols * 7.6) - 33))
     // The row is keyed `top:thinkbar`, so the Tools box opens under it, not above it. The picture is
-    // narrower than the band by the slack, so it sits centered. Under it runs the same thin line as
-    // under the Tools box, inset as that one is, with room above and below.
+    // narrower than the band by the slack, so it sits centered.
     return (
       <Box flexDirection="column" width="100%">
         <Box key={TOP_ROW_KEY} flexDirection="column" width="100%">
           <Box flexDirection="row" alignItems="center" justifyContent="center" width="100%">
             <Svg source={rowSvg(r, width)} alt={`${PHASE_WORD[r.phase]}: ${pillOf(r)}, ${percent}`} width={width} height={H} />
-          </Box>
-          <Box marginTop={1} marginBottom={1} marginLeft={2.25} marginRight={2} overflow="hidden">
-            <Svg source={UNDERLINE_SVG} alt="underline" width={UNDERLINE_PX} height={1} />
           </Box>
         </Box>
         {below}

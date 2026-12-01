@@ -123,6 +123,9 @@ claude plugin update <mod>@leonybom-mods
 
 ## thinkbar
 
+### 0.3.1
+- Desktop app: removes the thin line under the progress row.
+
 ### 0.3.0
 - Between events the bar creeps on by itself, slower the closer it gets, and never past the next task-list step.
 - Without a task list the bar stays under a third until the answer (it waited under 90%), and reading, editing or running no longer jumps it to 60%. A task list that comes later shares the rest of the bar evenly from where the bar is, with a jump at each step.
